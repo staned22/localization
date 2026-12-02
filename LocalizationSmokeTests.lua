@@ -118,8 +118,10 @@ check("dictionaries: placeholder sets match across locales", placeholdersMatch)
 
 local orderA = placeholderSet("{Amount} {Currency}")
 local orderB = placeholderSet("{Currency} {Amount}")
-local orderIndependent = orderA ~= nil and orderB ~= nil
-	and orderA.Amount == orderB.Amount and orderA.Currency == orderB.Currency
+local orderIndependent = false
+if orderA ~= nil and orderB ~= nil then
+	orderIndependent = orderA.Amount == orderB.Amount and orderA.Currency == orderB.Currency
+end
 check("placeholder validation ignores placeholder order", orderIndependent)
 local malformedSet, malformedValid = placeholderSet("Broken {Amount")
 check("placeholder validation rejects malformed braces", malformedSet == nil or not malformedValid)
