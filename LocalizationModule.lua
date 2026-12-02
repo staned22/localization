@@ -152,7 +152,7 @@ local function fireListeners(locale: string)
 end
 
 -- Applies a server-confirmed locale. Idempotent: fires listeners on change or on first receipt.
-local function applyServerLocale(locale: any, isInitialSync: boolean?)
+local function applyServerLocale(locale: any)
 	if type(locale) ~= "string" or not supportedSet[locale] then
 		warnOnce("badlocale", "ignored an unsupported locale from the server")
 		return
@@ -232,7 +232,7 @@ local function synchronizeInitialLocale()
 				if result.Success == true and type(result.Locale) == "string" and supportedSet[result.Locale] then
 					-- Do not overwrite a newer LocaleChanged event received while InvokeServer yielded.
 					if localeRevision == revisionAtRequest then
-						applyServerLocale(result.Locale, true)
+						applyServerLocale(result.Locale)
 					end
 					return
 				elseif result.Error ~= "PlayerNotReady" then
