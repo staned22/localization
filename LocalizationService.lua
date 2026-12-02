@@ -61,6 +61,7 @@ local PLAYER_SERVICE = "PlayerService"
 
 local REMOTES_FOLDER_NAME = "Remotes"
 local SET_LOCALE_REMOTE = "SetLocale"
+local GET_LOCALE_REMOTE = "GetLocale"
 local LOCALE_CHANGED_REMOTE = "LocaleChanged"
 local LOCALIZATION_FOLDER_NAME = "Localization"
 local DATA_FOLDER_NAME = "LocalizationData"
@@ -98,6 +99,7 @@ local playerService: any = nil
 local lifecycle: any = nil
 
 local setLocaleRemote: RemoteFunction? = nil
+local getLocaleRemote: RemoteFunction? = nil
 local localeChangedRemote: RemoteEvent? = nil
 local disconnectReady: (() -> ())? = nil
 local disconnectLeaving: (() -> ())? = nil
@@ -207,13 +209,48 @@ end
 -- Dictionary validation (server side diagnostics)
 ----------------------------------------------------------------------
 
--- Returns (loaded dictionaries or nil, structural problem or nil). Key mismatches are only logged.
+local REQUIRED_CATEGORIES: { [string]: boolean } = {
+	UI = true,
+	Notifications = true,
+	Common = true,
+	Quests = true,
+	Pets = true,
+	Economy = true,
+	Worlds = true,
+	Errors = true,
+}
+
+local function extractPlaceholders(value: string): ({ [string]: boolean }?, string?)
+	local placeholders: { [string]: boolean } = {}
+	local _, openCount = string.gsub(value, "{", "")
+	local _, closeCount = string.gsub(value, "}", "")
+	local tokenCount = 0
+
+	for name in string.gmatch(value, "{([^{}]*)}") do
+		tokenCount += 1
+		if not string.match(name, "^[%a][%w_]*$") then
+			return nil, "invalid placeholder name"
+		end
+		placeholders[name] = true
+	end
+
+	if openCount ~= closeCount or tokenCount ~= openCount then
+		return nil, "unbalanced or malformed placeholder braces"
+	end
+	return placeholders, nil
+end
+
 local function validateDictionaries(): string?
 	local root = ReplicatedStorage:FindFirstChild(LOCALIZATION_FOLDER_NAME)
-	local folder = if root then root:FindFirstChild(DATA_FOLDER_NAME) else nil
-	if folder == nil then
-		return `ReplicatedStorage/{LOCALIZATION_FOLDER_NAME}/{DATA_FOLDER_NAME} is missing`
+	if root == nil or not root:IsA("Folder") then
+		return `ReplicatedStorage/{LOCALIZATION_FOLDER_NAME} is missing or is not a Folder`
 	end
+	local folder = root:FindFirstChild(DATA_FOLDER_NAME)
+	if folder == nil or not folder:IsA("Folder") then
+		return `ReplicatedStorage/{LOCALIZATION_FOLDER_NAME}/{DATA_FOLDER_NAME} is missing or is not a Folder`
+	end
+
+	-- Load both dictionaries into temporary memory. Nothing is accepted until every check passes.
 	local loaded: { [string]: { [string]: any } } = {}
 	for _, code in SUPPORTED_LOCALES do
 		local module = folder:FindFirstChild(code)
@@ -222,7 +259,7 @@ local function validateDictionaries(): string?
 		end
 		local ok, result = pcall(require, module)
 		if not ok or type(result) ~= "table" then
-			return `dictionary module "{code}" failed to load`
+			return `dictionary module "{code}" failed to load or did not return a table`
 		end
 		loaded[code] = result :: any
 	end
@@ -234,38 +271,79 @@ local function validateDictionaries(): string?
 			log("Error", "Dictionary problem: " .. message, nil)
 		end
 	end
+
 	for code, dictionary in loaded do
+		local categoriesFound: { [string]: boolean } = {}
 		for key, value in dictionary do
-			if type(key) ~= "string" or key == "" then
-				report(`[{code}] non-string or empty key`)
-			elseif type(value) ~= "string" then
+			if type(key) ~= "string" then
+				report(`[{code}] dictionary key is not a string`)
+				continue
+			end
+			local category, name = string.match(key, "^([%a]+)%.([%w_]+)$")
+			if category == nil or name == nil or REQUIRED_CATEGORIES[category] ~= true then
+				report(`[{code}] invalid translation key "{key}" (expected Category.Key)`)
+			else
+				categoriesFound[category] = true
+			end
+			if type(value) ~= "string" then
 				report(`[{code}] value of "{key}" is not a string`)
-			elseif value == "" then
+			elseif string.match(value, "^%s*$") ~= nil then
 				report(`[{code}] empty translation for "{key}"`)
+			else
+				local _, placeholderProblem = extractPlaceholders(value)
+				if placeholderProblem ~= nil then
+					report(`[{code}] "{key}": {placeholderProblem}`)
+				end
+			end
+		end
+		for category in REQUIRED_CATEGORIES do
+			if categoriesFound[category] ~= true then
+				report(`[{code}] required category "{category}" has no translations`)
 			end
 		end
 	end
+
 	local base = loaded[DEFAULT_LOCALE]
-	for _, code in SUPPORTED_LOCALES do
-		if code ~= DEFAULT_LOCALE then
-			local other = loaded[code]
-			for key in base do
-				if other[key] == nil then
-					report(`key "{tostring(key)}" exists in {DEFAULT_LOCALE} but is missing in {code}`)
+	local other = loaded["ru"]
+	for key in base do
+		if other[key] == nil then
+			report(`key "{tostring(key)}" exists in {DEFAULT_LOCALE} but is missing in ru`)
+		end
+	end
+	for key in other do
+		if base[key] == nil then
+			report(`key "{tostring(key)}" exists in ru but is missing in {DEFAULT_LOCALE}`)
+		end
+	end
+
+	for key, englishValue in base do
+		local russianValue = other[key]
+		if type(englishValue) == "string" and type(russianValue) == "string" then
+			local englishPlaceholders, englishProblem = extractPlaceholders(englishValue)
+			local russianPlaceholders, russianProblem = extractPlaceholders(russianValue)
+			if englishProblem == nil and russianProblem == nil and englishPlaceholders ~= nil and russianPlaceholders ~= nil then
+				for name in englishPlaceholders do
+					if russianPlaceholders[name] ~= true then
+						report(`placeholder "{name}" for "{key}" is missing in ru`)
+					end
 				end
-			end
-			for key in other do
-				if base[key] == nil then
-					report(`key "{tostring(key)}" exists in {code} but is missing in {DEFAULT_LOCALE}`)
+				for name in russianPlaceholders do
+					if englishPlaceholders[name] ~= true then
+						report(`unexpected placeholder "{name}" for "{key}" in ru`)
+					end
 				end
 			end
 		end
 	end
-	if problems > MAX_REPORTED_DICTIONARY_PROBLEMS then
-		log("Error", "More dictionary problems were found than reported", { Total = problems })
-	elseif problems == 0 then
-		log("Info", "Dictionaries validated", { Locales = #SUPPORTED_LOCALES })
+
+	if problems > 0 then
+		if problems > MAX_REPORTED_DICTIONARY_PROBLEMS then
+			log("Error", "Additional dictionary problems were omitted", { Total = problems })
+		end
+		return `dictionary validation failed with {problems} problem(s)`
 	end
+
+	log("Info", "Dictionaries validated", { Locales = #SUPPORTED_LOCALES })
 	return nil
 end
 
@@ -456,6 +534,27 @@ local function unavailableHandler(): Result
 	return failure(E_UNAVAILABLE)
 end
 
+local function onGetLocaleInvoke(player: any): Result
+	if not isRunning() then
+		return failure(E_UNAVAILABLE)
+	end
+	if not isPlayerInstance(player) then
+		return failure(E_NOT_READY)
+	end
+	local target = player :: Player
+	if target.Parent ~= Players then
+		return failure(E_LEAVING)
+	end
+	if not isPlayerReady(target) then
+		return failure(E_NOT_READY)
+	end
+	local locale = playerLocales[target]
+	if locale == nil or not supportedSet[locale] then
+		return failure(E_NOT_READY)
+	end
+	return { Success = true, Locale = locale }
+end
+
 local function onSetLocaleInvoke(player: any, ...: any): Result
 	local ok, result = pcall(function(...: any): Result
 		if select("#", ...) ~= 1 then
@@ -479,13 +578,20 @@ local function stopService()
 	phase = "Stopped"
 	disconnectAll()
 	local remote = setLocaleRemote
+	local getRemote = getLocaleRemote
 	if remote ~= nil then
 		-- A RemoteFunction without a callback would leave client calls hanging, so install a stub.
 		pcall(function()
 			remote.OnServerInvoke = unavailableHandler
 		end)
 	end
+	if getRemote ~= nil then
+		pcall(function()
+			getRemote.OnServerInvoke = unavailableHandler
+		end)
+	end
 	setLocaleRemote = nil
+	getLocaleRemote = nil
 	localeChangedRemote = nil
 	table.clear(playerLocales)
 	table.clear(pendingRequests)
@@ -503,12 +609,15 @@ local function startInner()
 		error(`{SERVICE_NAME}: ReplicatedStorage/{REMOTES_FOLDER_NAME} is missing or is not a Folder`, 0)
 	end
 	local functionRemote = resolveRemote(remotes :: Folder, SET_LOCALE_REMOTE, "RemoteFunction")
+	local getFunctionRemote = resolveRemote(remotes :: Folder, GET_LOCALE_REMOTE, "RemoteFunction")
 	local eventRemote = resolveRemote(remotes :: Folder, LOCALE_CHANGED_REMOTE, "RemoteEvent")
 	setLocaleRemote = functionRemote :: RemoteFunction
+	getLocaleRemote = getFunctionRemote :: RemoteFunction
 	localeChangedRemote = eventRemote :: RemoteEvent
 
 	phase = "Running"
 	;(functionRemote :: RemoteFunction).OnServerInvoke = onSetLocaleInvoke
+	(getFunctionRemote :: RemoteFunction).OnServerInvoke = onGetLocaleInvoke
 
 	-- 1) Subscribe first so nobody who becomes ready afterwards is missed.
 	local readyDisconnect = playerService:OnPlayerReady(function(player: any)
