@@ -551,7 +551,11 @@ local function onGetLocaleInvoke(player: any): Result
 	local locale = playerLocales[target]
 	if locale == nil then
 		-- A ready player can be initialized lazily if the initial ready callback raced this request.
-		assignInitialLocale(target)
+		local ok, err = pcall(assignInitialLocale, target)
+		if not ok then
+			log("Error", "GetLocale initialization failed", { UserId = target.UserId, Error = errorText(err) })
+			return failure(E_UNAVAILABLE)
+		end
 		locale = playerLocales[target]
 	end
 	if locale == nil or not supportedSet[locale] then
