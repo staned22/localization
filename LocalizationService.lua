@@ -549,6 +549,11 @@ local function onGetLocaleInvoke(player: any): Result
 		return failure(E_NOT_READY)
 	end
 	local locale = playerLocales[target]
+	if locale == nil then
+		-- A ready player can be initialized lazily if the initial ready callback raced this request.
+		assignInitialLocale(target)
+		locale = playerLocales[target]
+	end
 	if locale == nil or not supportedSet[locale] then
 		return failure(E_NOT_READY)
 	end
