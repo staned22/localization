@@ -61,7 +61,10 @@ local categoryCoverage = { en = {}, ru = {} }
 local validKeyFormat = true
 for code, dictionary in { en = en, ru = ru } do
 	for key in dictionary do
-		local category, name = if type(key) == "string" then string.match(key, "^([%a]+)%.([%w_]+)$") else nil, nil
+		local category, name
+		if type(key) == "string" then
+			category, name = string.match(key, "^([%a]+)%.([%w_]+)$")
+		end
 		if category == nil or name == nil then
 			validKeyFormat = false
 		else
