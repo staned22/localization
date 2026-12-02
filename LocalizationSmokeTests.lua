@@ -53,6 +53,74 @@ for key in ru do
 end
 check("dictionaries: identical key sets", missingInRu == 0 and missingInEn == 0)
 
+local requiredCategories = {
+	"UI", "Notifications", "Common", "Quests",
+	"Pets", "Economy", "Worlds", "Errors",
+}
+local categoryCoverage = { en = {}, ru = {} }
+local validKeyFormat = true
+for code, dictionary in { en = en, ru = ru } do
+	for key in dictionary do
+		local category, name = if type(key) == "string" then string.match(key, "^([%a]+)%.([%w_]+)$") else nil, nil
+		if category == nil or name == nil then
+			validKeyFormat = false
+		else
+			categoryCoverage[code][category] = true
+		end
+	end
+end
+check("dictionaries: keys use Category.Key format", validKeyFormat)
+local allCategoriesPresent = true
+for _, category in requiredCategories do
+	if not categoryCoverage.en[category] or not categoryCoverage.ru[category] then
+		allCategoriesPresent = false
+	end
+end
+check("dictionaries: all approved categories are represented", allCategoriesPresent)
+
+local function placeholderSet(value: string): ({ [string]: boolean }?, boolean)
+	local set = {}
+	local _, opens = string.gsub(value, "{", "")
+	local _, closes = string.gsub(value, "}", "")
+	local count = 0
+	for name in string.gmatch(value, "{([^{}]*)}") do
+		count += 1
+		if not string.match(name, "^[%a][%w_]*$") then
+			return nil, false
+		end
+		set[name] = true
+	end
+	return set, opens == closes and count == opens
+end
+
+local placeholdersMatch = true
+for key, englishText in en do
+	local russianText = ru[key]
+	if type(englishText) == "string" and type(russianText) == "string" then
+		local englishSet, englishValid = placeholderSet(englishText)
+		local russianSet, russianValid = placeholderSet(russianText)
+		if not englishValid or not russianValid or englishSet == nil or russianSet == nil then
+			placeholdersMatch = false
+		else
+			for name in englishSet do
+				if not russianSet[name] then placeholdersMatch = false end
+			end
+			for name in russianSet do
+				if not englishSet[name] then placeholdersMatch = false end
+			end
+		end
+	end
+end
+check("dictionaries: placeholder sets match across locales", placeholdersMatch)
+
+local orderA = placeholderSet("{Amount} {Currency}")
+local orderB = placeholderSet("{Currency} {Amount}")
+local orderIndependent = orderA ~= nil and orderB ~= nil
+	and orderA.Amount == orderB.Amount and orderA.Currency == orderB.Currency
+check("placeholder validation ignores placeholder order", orderIndependent)
+local malformedSet, malformedValid = placeholderSet("Broken {Amount")
+check("placeholder validation rejects malformed braces", malformedSet == nil or not malformedValid)
+
 local Localization = require(folder:WaitForChild("LocalizationModule")) :: any
 check("GetLocale defaults to en", Localization:GetLocale() == "en")
 check("Translate en", Localization:Translate("UI.Inventory") == en["UI.Inventory"])
