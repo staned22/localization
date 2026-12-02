@@ -37,6 +37,7 @@ local SUPPORTED_LOCALES: { string } = { "en", "ru" }
 
 local REMOTES_FOLDER_NAME = "Remotes"
 local SET_LOCALE_NAME = "SetLocale"
+local GET_LOCALE_NAME = "GetLocale"
 local LOCALE_CHANGED_NAME = "LocaleChanged"
 
 local REMOTE_WAIT_SECONDS = 15 -- per attempt, bounded
@@ -55,6 +56,8 @@ end
 local dictionaries: { [string]: { [string]: string } } = {}
 local activeLocale: string = DEFAULT_LOCALE
 local initialLocaleReceived = false
+local localeRevision = 0
+local initialSyncStarted = false
 
 local listeners: { [number]: (string) -> () } = {}
 local listenerIds: { [(string) -> ()]: number } = {}
@@ -149,7 +152,7 @@ local function fireListeners(locale: string)
 end
 
 -- Applies a server-confirmed locale. Idempotent: fires listeners on change or on first receipt.
-local function applyServerLocale(locale: any)
+local function applyServerLocale(locale: any, isInitialSync: boolean?)
 	if type(locale) ~= "string" or not supportedSet[locale] then
 		warnOnce("badlocale", "ignored an unsupported locale from the server")
 		return
@@ -158,6 +161,7 @@ local function applyServerLocale(locale: any)
 	local first = not initialLocaleReceived
 	activeLocale = locale
 	initialLocaleReceived = true
+	localeRevision += 1
 	if changed or first then
 		fireListeners(locale)
 	end
@@ -175,7 +179,83 @@ local function waitForRemote(name: string, className: string): Instance?
 	return remote
 end
 
--- Connects LocaleChanged once. Safe to call repeatedly; only one connection/attempt exists at a time.
+-- Runs a RemoteFunction call with a bounded wait. A late reply is ignored.
+local function invokeWithTimeout(remote: RemoteFunction, ...: any): (boolean, any)
+	local caller = coroutine.running()
+	local finished = false
+	local callOk = false
+	local response: any = nil
+	local args = table.pack(...)
+
+	task.spawn(function()
+		local ok, result = pcall(function()
+			return remote:InvokeServer(table.unpack(args, 1, args.n))
+		end)
+		if finished then
+			return
+		end
+		finished = true
+		callOk, response = ok, result
+		task.defer(caller)
+	end)
+
+	task.delay(INVOKE_TIMEOUT_SECONDS, function()
+		if finished then
+			return
+		end
+		finished = true
+		callOk, response = false, "Timeout"
+		task.defer(caller)
+	end)
+
+	coroutine.yield()
+	return callOk, response
+end
+
+local function synchronizeInitialLocale()
+	if initialSyncStarted or not RunService:IsClient() then
+		return
+	end
+	initialSyncStarted = true
+	task.spawn(function()
+		local remote = waitForRemote(GET_LOCALE_NAME, "RemoteFunction")
+		if remote == nil then
+			warn(`{LOG_PREFIX} GetLocale remote is unavailable; initial locale sync could not complete`)
+			return
+		end
+
+		for attempt = 1, 4 do
+			local revisionAtRequest = localeRevision
+			local ok, response = invokeWithTimeout(remote :: RemoteFunction)
+			if ok and type(response) == "table" then
+				local result = response :: { [string]: any }
+				if result.Success == true and type(result.Locale) == "string" and supportedSet[result.Locale] then
+					-- Do not overwrite a newer LocaleChanged event received while InvokeServer yielded.
+					if localeRevision == revisionAtRequest then
+						applyServerLocale(result.Locale, true)
+					end
+					return
+				elseif result.Error ~= "PlayerNotReady" then
+					warn(`{LOG_PREFIX} initial locale sync rejected: {tostring(result.Error)}`)
+					return
+				end
+			elseif response == "Timeout" then
+				warn(`{LOG_PREFIX} initial locale sync timed out`)
+				return
+			else
+				warn(`{LOG_PREFIX} initial locale sync failed`)
+				return
+			end
+
+			if attempt < 4 then
+				task.wait(0.25)
+			end
+		end
+		warn(`{LOG_PREFIX} initial locale sync stopped: player profile was not ready`)
+	end)
+end
+
+-- Connects LocaleChanged once, then performs an authoritative initial sync.
 local function ensureConnected()
 	if connection ~= nil or connecting or not RunService:IsClient() then
 		return
@@ -185,6 +265,7 @@ local function ensureConnected()
 		local remote = waitForRemote(LOCALE_CHANGED_NAME, "RemoteEvent")
 		if remote ~= nil and connection == nil then
 			connection = (remote :: RemoteEvent).OnClientEvent:Connect(applyServerLocale)
+			synchronizeInitialLocale()
 		elseif remote == nil then
 			warn(`{LOG_PREFIX} LocaleChanged remote is unavailable; will retry on the next SetLocale call`)
 		end
@@ -265,33 +346,8 @@ function Module:SetLocale(locale: any): (boolean, string?)
 		return false, "RemoteUnavailable"
 	end
 
-	-- InvokeServer cannot be cancelled, so it runs in its own thread and the caller is
-	-- resumed by whichever finishes first: the reply or the timeout.
-	local caller = coroutine.running()
-	local finished = false
-	local callOk = false
-	local response: any = nil
-
-	task.spawn(function()
-		local ok, result = pcall(function()
-			return (remote :: RemoteFunction):InvokeServer(locale)
-		end)
-		if finished then
-			return -- timed out earlier; a late confirmation still arrives via LocaleChanged
-		end
-		finished = true
-		callOk, response = ok, result
-		task.defer(caller)
-	end)
-	task.delay(INVOKE_TIMEOUT_SECONDS, function()
-		if finished then
-			return
-		end
-		finished = true
-		callOk, response = false, "Timeout"
-		task.defer(caller)
-	end)
-	coroutine.yield()
+	-- InvokeServer cannot be cancelled; the helper bounds how long this caller waits.
+	local callOk, response = invokeWithTimeout(remote :: RemoteFunction, locale)
 	requestInFlight = false
 
 	if not callOk then
