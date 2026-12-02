@@ -12,7 +12,7 @@
 		Localization:GetSupportedLocales()        -> { string }  fresh copy
 
 	RULES
-		* The server is authoritative: the initial locale arrives through ReplicatedStorage/Remotes/LocaleChanged.
+		* The server is authoritative: subscribe to LocaleChanged first, then request the initial locale through GetLocale.
 		* The client never writes profile data and never changes the locale before the server confirms.
 		* Lookup order: active locale -> English -> "" (plus a once-per-key diagnostic warning).
 		* Placeholders {Name} are replaced by plain string substitution. Unknown/missing placeholders stay as written.
