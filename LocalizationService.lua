@@ -14,6 +14,7 @@
 
 	REMOTES (existing folder ReplicatedStorage/Remotes; created in Start only if absent)
 		SetLocale      RemoteFunction   client -> server request, returns a result table
+		GetLocale      RemoteFunction   client -> server request, returns the player's current locale
 		LocaleChanged  RemoteEvent      server -> client, FireClient(player, locale)
 		An existing object with the right name but wrong class makes Start fail; it is never replaced.
 		Remotes are shared and are NOT destroyed on Shutdown.
